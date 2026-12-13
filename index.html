@@ -1,0 +1,597 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>L Money — Unified Personal Ledger &amp; Statement Parser</title>
+  <meta name="description" content="Client-side personal financial ledger and statement parser with 7-day local IndexedDB sessions, deduplication, modular dashboards, and encrypted .lmoney vault export." />
+  <meta name="theme-color" content="#080c0a" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="L Money" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='16' fill='%2300d632'/%3E%3Ctext x='32' y='43' text-anchor='middle' font-family='system-ui,sans-serif' font-weight='900' font-size='30' fill='%23041408'%3EL%24%3C/text%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="css/styles.css" />
+  <!-- Client-side PDF & Spreadsheet parsers (run 100% locally in browser memory) -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js" defer></script>
+  <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js" defer></script>
+</head>
+<body>
+  <header class="app-header">
+    <div class="header-inner">
+      <div class="brand-wrap">
+        <div class="brand-mark" aria-hidden="true">L$</div>
+        <div>
+          <h1>L Money</h1>
+        </div>
+        <span id="sessionPill" class="session-pill" title="Identical 7-day local browser cache on mobile and desktop">7d session</span>
+      </div>
+
+      <div class="header-actions">
+        <button type="button" id="openAddModuleBtn" class="btn">+ Module</button>
+        <button type="button" id="openExportBtn" class="btn btn-primary">Export / Vault</button>
+      </div>
+    </div>
+
+    <nav class="nav-tabs" role="tablist" aria-label="Main sections">
+      <button type="button" class="nav-tab" role="tab" data-view="dashboard" aria-selected="true">Dashboard</button>
+      <button type="button" class="nav-tab" role="tab" data-view="import" aria-selected="false">Import &amp; Parse</button>
+      <button type="button" class="nav-tab" role="tab" data-view="reports" aria-selected="false">Reports &amp; Compare</button>
+      <button type="button" class="nav-tab" role="tab" data-view="session" aria-selected="false">Vault &amp; Session</button>
+    </nav>
+  </header>
+
+  <main class="app-main">
+    <!-- Empty State Onboarding -->
+    <section id="emptyBanner" class="empty-banner" hidden>
+      <h2>Your unified ledger is empty</h2>
+      <p>Drop your <code>Master.csv</code>, encrypted <code>.lmoney</code> vault, or raw Cash App / PayPal / Chime statements to assemble your ledger locally in memory. Nothing ever touches a server.</p>
+      <div style="display:flex; justify-content:center; gap:10px; flex-wrap:wrap;">
+        <button type="button" id="bannerGoImportBtn" class="btn btn-primary">Import Statements or Vault</button>
+        <button type="button" id="bannerDemoBtn" class="btn">Load Demo Dataset</button>
+      </div>
+    </section>
+
+    <!-- Shared Hierarchical Drill-Down Bar (visible on Dashboard & Reports) -->
+    <section id="hierarchyBar" class="filter-bar" aria-label="Ledger hierarchy filters">
+      <div class="filter-top">
+        <div id="hierarchyCrumb" class="hierarchy-crumb">
+          <span>Path:</span> <strong>Master</strong>
+        </div>
+        <button type="button" id="resetFiltersBtn" class="btn btn-sm">Reset Slice</button>
+      </div>
+
+      <div class="filter-grid">
+        <div class="filter-cell">
+          <label for="fAccount">Account</label>
+          <select id="fAccount" class="field-select"><option value="all">All Accounts (Master)</option></select>
+        </div>
+        <div class="filter-cell">
+          <label for="fRecipient">Recipient / Cashtag</label>
+          <select id="fRecipient" class="field-select"><option value="all">All Recipients</option></select>
+        </div>
+        <div class="filter-cell">
+          <label for="fYear">Year</label>
+          <select id="fYear" class="field-select"><option value="all">All Years</option></select>
+        </div>
+        <div class="filter-cell">
+          <label for="fMonth">Month</label>
+          <select id="fMonth" class="field-select">
+            <option value="all">All Months</option>
+            <option value="01">January</option><option value="02">February</option><option value="03">March</option>
+            <option value="04">April</option><option value="05">May</option><option value="06">June</option>
+            <option value="07">July</option><option value="08">August</option><option value="09">September</option>
+            <option value="10">October</option><option value="11">November</option><option value="12">December</option>
+          </select>
+        </div>
+        <div class="filter-cell">
+          <label for="fDirection">Direction</label>
+          <select id="fDirection" class="field-select">
+            <option value="all">Sent &amp; Received</option>
+            <option value="sent">Sent (Outflow)</option>
+            <option value="received">Received (Inflow)</option>
+          </select>
+        </div>
+        <div class="filter-cell">
+          <label for="fStart">From Date</label>
+          <input type="date" id="fStart" class="field-input" />
+        </div>
+        <div class="filter-cell">
+          <label for="fEnd">To Date</label>
+          <input type="date" id="fEnd" class="field-input" />
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== VIEW 1: DASHBOARD ==================== -->
+    <section id="view-dashboard" class="view-section">
+      <!-- KPI Summary Cards -->
+      <div class="kpi-grid">
+        <div class="kpi-card">
+          <div class="kpi-label">Total Outflow (Sent)</div>
+          <div class="kpi-value tabular" id="kpiOutflow">$0.00</div>
+          <div class="kpi-sub" id="kpiOutflowSub">0 transactions</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Total Inflow (Received)</div>
+          <div class="kpi-value tabular text-green" id="kpiInflow">$0.00</div>
+          <div class="kpi-sub" id="kpiInflowSub">0 transactions</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Net Activity</div>
+          <div class="kpi-value tabular" id="kpiNet">$0.00</div>
+          <div class="kpi-sub" id="kpiRangeSub">No date range</div>
+        </div>
+        <div class="kpi-card">
+          <div class="kpi-label">Average Transaction</div>
+          <div class="kpi-value tabular" id="kpiAvg">$0.00</div>
+          <div class="kpi-sub" id="kpiCountSub">0 total entries</div>
+        </div>
+      </div>
+
+      <!-- Rolling Period Totals -->
+      <div class="surface-card">
+        <div class="card-head">
+          <h2 class="card-title">Rolling Period Outflow (Relative to Latest Entry)</h2>
+          <span class="muted" id="rollingAnchorLabel" style="font-size:12px;"></span>
+        </div>
+        <div class="periods-grid">
+          <div class="period-tile"><div class="period-lbl">7 Days</div><div class="period-val tabular" id="pWeek">$0.00</div></div>
+          <div class="period-tile"><div class="period-lbl">30 Days</div><div class="period-val tabular" id="pMonth">$0.00</div></div>
+          <div class="period-tile"><div class="period-lbl">90 Days</div><div class="period-val tabular" id="p3Month">$0.00</div></div>
+          <div class="period-tile"><div class="period-lbl">6 Months</div><div class="period-val tabular" id="p6Month">$0.00</div></div>
+          <div class="period-tile"><div class="period-lbl">1 Year</div><div class="period-val tabular" id="pYear">$0.00</div></div>
+        </div>
+      </div>
+
+      <!-- Custom Mounted Modules -->
+      <div id="customModulesSection" hidden>
+        <div class="card-head" style="margin-bottom:10px;">
+          <h2 class="card-title">Your Custom Modules</h2>
+          <button type="button" id="addAnotherModuleBtn" class="btn btn-sm">+ Add Module</button>
+        </div>
+        <div id="customModulesGrid" class="custom-modules-grid"></div>
+      </div>
+
+      <!-- Concurrent Yearly Comparison Chart -->
+      <div class="surface-card">
+        <div class="card-head">
+          <h2 class="card-title">Concurrent Yearly Comparison (Jan – Dec)</h2>
+          <select id="yearlyChartDir" class="field-select" style="width:auto; padding:5px 10px; font-size:12px;">
+            <option value="sent">Outflow (Sent)</option>
+            <option value="received">Inflow (Received)</option>
+            <option value="all">All Volume</option>
+          </select>
+        </div>
+        <div id="concurrentChartWrap"></div>
+      </div>
+
+      <!-- Account Split & Yearly Inventory -->
+      <div class="split-grid">
+        <div class="surface-card" style="margin-bottom:0;">
+          <div class="card-head">
+            <h2 class="card-title">Account Breakdown</h2>
+            <span class="muted" style="font-size:12px;">Click to drill down</span>
+          </div>
+          <div id="accountBars" class="bar-list"></div>
+        </div>
+
+        <div class="surface-card" style="margin-bottom:0;">
+          <div class="card-head">
+            <h2 class="card-title">Yearly Database Inventory</h2>
+            <span class="muted" style="font-size:12px;">Descending · Click to filter</span>
+          </div>
+          <div id="yearsList" class="years-stack"></div>
+        </div>
+      </div>
+
+      <!-- Transaction History Table -->
+      <section class="surface-card">
+        <div class="card-head">
+          <h2 class="card-title" id="txTableCaption">Transaction History (<span id="tableCount">0</span>)</h2>
+          <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+            <input type="search" id="searchInput" class="field-input" style="width:min(260px, 100%);" placeholder="Search recipient, note, tag, amount..." aria-label="Search transactions" />
+            <button type="button" id="exportSliceBtn" class="btn btn-sm">Export View CSV</button>
+          </div>
+        </div>
+
+        <div tabindex="0" role="region" aria-labelledby="txTableCaption" class="table-wrapper">
+          <table class="lm-table">
+            <caption>Filtered transaction ledger</caption>
+            <thead>
+              <tr>
+                <th class="sortable" data-sort="date">Date</th>
+                <th class="sortable" data-sort="account">Account</th>
+                <th class="sortable" data-sort="recipient">Recipient</th>
+                <th>Direction</th>
+                <th>Note / Category</th>
+                <th class="sortable num-col" data-sort="amount">Amount</th>
+              </tr>
+            </thead>
+            <tbody id="txTableBody"></tbody>
+          </table>
+        </div>
+      </section>
+    </section>
+
+    <!-- ==================== VIEW 2: IMPORT & PARSE ==================== -->
+    <section id="view-import" class="view-section" hidden>
+      <div class="surface-card">
+        <div class="card-head">
+          <h2 class="card-title">Drop, Dedupe &amp; Destroy Statement Importer</h2>
+          <span class="muted" style="font-size:12px;">100% browser-side · Raw files discarded immediately</span>
+        </div>
+
+        <div id="dropzone" class="dropzone" tabindex="0" role="button" aria-label="Select or drop statement files">
+          <input type="file" id="multiFileInput" multiple accept=".csv,.xlsx,.xls,.pdf,.lmoney,.txt" hidden />
+          <h3>Drop 1 or 50 files here, or tap to browse</h3>
+          <p>Supports Cash App (CSV / PDF), PayPal (XLSX / CSV), Chime (PDF / CSV), L Money <code>Master.csv</code>, or encrypted <code>.lmoney</code> vaults.</p>
+        </div>
+
+        <div class="filter-grid" style="margin-top:14px;">
+          <div class="filter-cell">
+            <label for="importAccountOverride">Originating Account Override</label>
+            <select id="importAccountOverride" class="field-select">
+              <option value="">Auto-detect from file</option>
+              <option value="cashapp_main">cashapp_main</option>
+              <option value="cashapp_pink">cashapp_pink</option>
+              <option value="paypal">paypal</option>
+              <option value="chime">chime</option>
+            </select>
+          </div>
+          <div class="filter-cell">
+            <label for="importCustomAccount">Or Custom Account Slug</label>
+            <input type="text" id="importCustomAccount" class="field-input" placeholder="e.g. chase_checking" />
+          </div>
+        </div>
+
+        <details style="margin-top:14px;">
+          <summary style="cursor:pointer; font-size:13px; color:var(--muted); font-weight:600;">Or paste raw CSV / statement lines directly</summary>
+          <div style="margin-top:10px; display:flex; flex-direction:column; gap:8px;">
+            <textarea id="pasteRawInput" class="field-textarea" placeholder="Paste extracted Cash App / Chime lines or CSV rows here..."></textarea>
+            <div style="display:flex; gap:8px; flex-wrap:wrap;">
+              <button type="button" id="parsePastedBtn" class="btn">Parse Pasted Text</button>
+              <button type="button" id="loadSamplePasteBtn" class="btn btn-sm">Load Sample Lines</button>
+            </div>
+          </div>
+        </details>
+
+        <div id="importStatusNotice" class="notice-box notice-info" style="margin-top:14px;" hidden></div>
+      </div>
+
+      <!-- Staged Import Preview & Commit Bar -->
+      <section id="stagedPreviewCard" class="surface-card" hidden>
+        <div class="card-head">
+          <div>
+            <h2 class="card-title">Staged Import Preview (Not Committed Yet)</h2>
+            <p id="stagedSummaryText" class="muted" style="font-size:13px; margin-top:4px;"></p>
+          </div>
+          <div style="display:flex; gap:8px; flex-wrap:wrap;">
+            <button type="button" id="discardStagedBtn" class="btn">Discard</button>
+            <button type="button" id="commitStagedBtn" class="btn btn-primary">Commit New Rows &amp; Discard Raw Files</button>
+          </div>
+        </div>
+
+        <div tabindex="0" role="region" aria-label="Staged transactions preview" class="table-wrapper">
+          <table class="lm-table">
+            <caption>New rows ready to merge into unified ledger</caption>
+            <thead>
+              <tr>
+                <th>Date</th><th>Account</th><th>Recipient</th><th>Direction</th><th>Note</th><th class="num-col">Amount</th><th>Source</th>
+              </tr>
+            </thead>
+            <tbody id="stagedTableBody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- Built-in File Inspector (evolved from inspector.html) -->
+      <section id="inspectorCard" class="surface-card" hidden>
+        <div class="card-head">
+          <h2 class="card-title">Line-by-Line File Inspector</h2>
+          <select id="inspectorFileSelect" class="field-select" style="width:auto; padding:5px 10px; font-size:12px;"></select>
+        </div>
+
+        <div class="split-grid" style="margin-bottom:0;">
+          <div>
+            <div class="muted" style="font-size:12px; margin-bottom:6px;">Raw / Extracted Text</div>
+            <pre id="inspectorRawPre" class="raw-pre"></pre>
+          </div>
+          <div>
+            <div class="muted" style="font-size:12px; margin-bottom:6px;">Read &amp; Filter Diagnostics</div>
+            <div tabindex="0" role="region" aria-label="Line-by-line parser diagnostics" class="table-wrapper" style="max-block-size:300px;">
+              <table class="lm-table">
+                <caption>Parser diagnostics</caption>
+                <thead>
+                  <tr><th>Line</th><th>Status</th><th>Detail</th></tr>
+                </thead>
+                <tbody id="inspectorDiagBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- Quick Export Guide -->
+      <div class="surface-card">
+        <div class="card-head">
+          <h2 class="card-title">Fastest Way to Pull Statements</h2>
+        </div>
+        <div class="split-grid" style="margin-bottom:0; gap:10px;">
+          <div class="notice-box">
+            <strong>Cash App:</strong> Sign in on web (<code>cash.app/account/activity</code>) and download the full-year CSV in 1 click—or drop monthly PDFs. Duplicates are skipped automatically.
+          </div>
+          <div class="notice-box">
+            <strong>PayPal &amp; Chime:</strong> Export Activity as <code>.xlsx</code> or <code>.csv</code> (or monthly PDFs). Denied, pending, and reversed rows are filtered out automatically.
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== VIEW 3: REPORTS & COMPARE ==================== -->
+    <section id="view-reports" class="view-section" hidden>
+      <!-- Period-over-Period Comparison -->
+      <section class="surface-card">
+        <div class="card-head">
+          <h2 class="card-title">Period-over-Period Comparison</h2>
+          <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
+            <select id="comparePreset" class="field-select" style="width:auto; padding:6px 10px; font-size:12.5px;">
+              <option value="yoy">Year vs Year</option>
+              <option value="mom">Month vs Month</option>
+              <option value="custom">Custom Spans</option>
+            </select>
+          </div>
+        </div>
+
+        <div id="compareControls" class="filter-grid" style="margin-bottom:14px;"></div>
+
+        <div class="kpi-grid" style="margin-bottom:14px;">
+          <div class="kpi-card">
+            <div class="kpi-label" id="cmpLabelA">Period A</div>
+            <div class="kpi-value tabular text-green" id="cmpValA">$0.00</div>
+            <div class="kpi-sub" id="cmpCountA">0 tx</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label" id="cmpLabelB">Period B</div>
+            <div class="kpi-value tabular text-blue" id="cmpValB">$0.00</div>
+            <div class="kpi-sub" id="cmpCountB">0 tx</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Difference (A vs B)</div>
+            <div class="kpi-value tabular" id="cmpDelta">$0.00</div>
+            <div class="kpi-sub" id="cmpPct">0%</div>
+          </div>
+        </div>
+
+        <div id="compareChartWrap"></div>
+      </section>
+
+      <!-- Categories / Notes & Spending Habits -->
+      <div class="split-grid">
+        <div class="surface-card" style="margin-bottom:0;">
+          <div class="card-head">
+            <h2 class="card-title">Top Categories &amp; Note Tags</h2>
+          </div>
+          <div id="categoryBars" class="bar-list"></div>
+        </div>
+
+        <div class="surface-card" style="margin-bottom:0;">
+          <div class="card-head">
+            <h2 class="card-title">Top Recipients / Cashtags</h2>
+          </div>
+          <div id="recipientBars" class="bar-list"></div>
+        </div>
+      </div>
+
+      <!-- Day-of-Week Spending Habits & Activity Heatmap -->
+      <div class="split-grid" style="margin-top:16px;">
+        <div class="surface-card" style="margin-bottom:0;">
+          <div class="card-head">
+            <h2 class="card-title">Spending by Day of Week</h2>
+          </div>
+          <div id="dowBars" class="bar-list"></div>
+        </div>
+
+        <div class="surface-card" style="margin-bottom:0;">
+          <div class="card-head">
+            <h2 class="card-title">16-Week Activity Heatmap</h2>
+          </div>
+          <div id="reportsHeatmapWrap"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ==================== VIEW 4: VAULT & SESSION ==================== -->
+    <section id="view-session" class="view-section" hidden>
+      <div class="surface-card">
+        <div class="card-head">
+          <h2 class="card-title">7-Day Local Session Policy (Mobile &amp; Desktop)</h2>
+          <button type="button" id="sessionExportBtn" class="btn btn-primary btn-sm">Export Now</button>
+        </div>
+        <div class="notice-box" style="margin-bottom:14px;">
+          L Money stores <strong>zero data on any server</strong>. Your working ledger lives locally in your browser's IndexedDB for up to <strong>7 days</strong> on every device (matching iOS Safari's behavior so there is never any guesswork). Export either a clean <strong>plain <code>Master.csv</code></strong> ("Parse &amp; Go") or an <strong>encrypted <code>.lmoney</code> vault</strong> before closing out.
+        </div>
+
+        <div class="kpi-grid" style="margin-bottom:14px;">
+          <div class="kpi-card">
+            <div class="kpi-label">Stored Transactions</div>
+            <div class="kpi-value tabular" id="sessTxCount">0</div>
+            <div class="kpi-sub" id="sessStorageMode">IndexedDB (7-day)</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Session Countdown</div>
+            <div class="kpi-value tabular" id="sessCountdown">—</div>
+            <div class="kpi-sub" id="sessBackupState">Not yet exported</div>
+          </div>
+          <div class="kpi-card">
+            <div class="kpi-label">Saved Custom Modules</div>
+            <div class="kpi-value tabular" id="sessWidgetCount">0</div>
+            <div class="kpi-sub">Included in .lmoney vaults</div>
+          </div>
+        </div>
+
+        <div style="display:flex; gap:10px; flex-wrap:wrap;">
+          <button type="button" id="openWipeBtn" class="btn btn-danger">Wipe Browser Session Now</button>
+        </div>
+      </div>
+
+      <div class="surface-card">
+        <div class="card-head">
+          <h2 class="card-title">Import History &amp; Undo</h2>
+          <span class="muted" style="font-size:12px;">Raw source files are never kept—only batch metadata</span>
+        </div>
+        <div id="batchHistoryList" class="years-stack"></div>
+      </div>
+    </section>
+  </main>
+
+  <!-- ==================== NATIVE MODAL DIALOGS ==================== -->
+
+  <!-- 1. Add / Configure Custom Module Dialog -->
+  <dialog id="addModuleDialog" closedby="any" aria-labelledby="addModTitle">
+    <div class="dialog-head">
+      <h1 id="addModTitle">Add Custom Dashboard Module</h1>
+      <button type="button" class="icon-btn" data-close-dialog="addModuleDialog" aria-label="Close">✕</button>
+    </div>
+    <form id="addModuleForm" class="form-stack">
+      <div class="form-field">
+        <label for="modType">Module Format</label>
+        <select id="modType" class="field-select" autofocus>
+          <option value="total">Total Metric Card</option>
+          <option value="count">Count &amp; Frequency Card</option>
+          <option value="monthly_chart">Monthly Bar Chart</option>
+          <option value="categories">Category / Note Breakdown</option>
+          <option value="table">Focused Transaction List</option>
+          <option value="calendar">Calendar Activity Heatmap</option>
+        </select>
+      </div>
+      <div class="form-field">
+        <label for="modTitle">Module Title</label>
+        <input type="text" id="modTitle" class="field-input" placeholder="e.g. Cash App Pink — Last 90 Days" required />
+      </div>
+      <div class="form-field">
+        <label for="modAccount">Account Scope</label>
+        <select id="modAccount" class="field-select">
+          <option value="all">All Accounts (or active slice)</option>
+        </select>
+      </div>
+      <div class="form-field">
+        <label for="modRecipient">Filter by Recipient / Tag (optional)</label>
+        <input type="text" id="modRecipient" class="field-input" placeholder="Leave blank for all, or type name/emoji/tag" />
+      </div>
+      <div class="filter-grid">
+        <div class="form-field">
+          <label for="modDirection">Direction</label>
+          <select id="modDirection" class="field-select">
+            <option value="sent">Sent (Outflow)</option>
+            <option value="received">Received (Inflow)</option>
+            <option value="all">All</option>
+          </select>
+        </div>
+        <div class="form-field">
+          <label for="modPeriod">Time Window</label>
+          <select id="modPeriod" class="field-select">
+            <option value="all">All Time</option>
+            <option value="7">Last 7 Days</option>
+            <option value="30">Last 30 Days</option>
+            <option value="90">Last 90 Days</option>
+            <option value="180">Last 6 Months</option>
+            <option value="365">Last 1 Year</option>
+          </select>
+        </div>
+      </div>
+      <div class="dialog-actions">
+        <button type="button" class="btn" data-close-dialog="addModuleDialog">Cancel</button>
+        <button type="submit" class="btn btn-primary">Mount Module</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- 2. Export Plain CSV / Encrypted .lmoney Vault Dialog -->
+  <dialog id="exportDialog" closedby="any" aria-labelledby="exportDialogTitle">
+    <div class="dialog-head">
+      <h1 id="exportDialogTitle">Export Your Ledger</h1>
+      <button type="button" class="icon-btn" data-close-dialog="exportDialog" aria-label="Close">✕</button>
+    </div>
+
+    <div class="form-stack">
+      <div class="export-option">
+        <div>
+          <strong>Option 1 — Plain <code>Master.csv</code> ("Parse &amp; Go")</strong>
+          <p class="muted" style="font-size:12.5px; margin-top:4px;">Standard, unencrypted 11-column CSV. Opens in Excel, Numbers, Google Sheets, or right back in L Money.</p>
+        </div>
+        <button type="button" id="doExportCsvBtn" class="btn btn-primary" autofocus>Download Master.csv</button>
+      </div>
+
+      <div class="export-option">
+        <div>
+          <strong>Option 2 — Encrypted <code>.lmoney</code> Vault (AES-256-GCM)</strong>
+          <p class="muted" style="font-size:12.5px; margin-top:4px;">Encrypts your unified ledger <em>and</em> custom dashboard modules into one protected file for returning later.</p>
+        </div>
+
+        <div class="notice-box notice-warn">
+          <strong>Important caveat:</strong> Encrypted <code>.lmoney</code> files can <strong>only</strong> be opened inside L Money with this exact passphrase. Because nothing is stored on any server, a forgotten passphrase <strong>cannot be recovered</strong>.
+        </div>
+
+        <div class="form-field">
+          <label for="vaultPass1">Vault Passphrase</label>
+          <input type="password" id="vaultPass1" class="field-input" autocomplete="new-password" placeholder="At least 6 characters" />
+        </div>
+        <div class="form-field">
+          <label for="vaultPass2">Confirm Passphrase</label>
+          <input type="password" id="vaultPass2" class="field-input" autocomplete="new-password" placeholder="Re-enter passphrase" />
+        </div>
+        <div id="exportVaultErr" class="text-red" style="font-size:12.5px;" hidden></div>
+        <button type="button" id="doExportVaultBtn" class="btn">Encrypt &amp; Download .lmoney Vault</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- 3. Unlock Encrypted .lmoney Vault Dialog -->
+  <dialog id="unlockDialog" closedby="any" aria-labelledby="unlockTitle">
+    <div class="dialog-head">
+      <h1 id="unlockTitle">Unlock Encrypted .lmoney Vault</h1>
+      <button type="button" class="icon-btn" data-close-dialog="unlockDialog" aria-label="Close">✕</button>
+    </div>
+    <form id="unlockVaultForm" class="form-stack">
+      <p class="muted" style="font-size:13px;" id="unlockFileNameLabel">Enter your passphrase to decrypt locally in browser memory.</p>
+      <div class="form-field">
+        <label for="unlockPassInput">Passphrase</label>
+        <input type="password" id="unlockPassInput" class="field-input" autocomplete="current-password" required autofocus />
+      </div>
+      <div class="form-field">
+        <label for="unlockModeSelect">Restore Mode</label>
+        <select id="unlockModeSelect" class="field-select">
+          <option value="replace">Replace current browser session (ledger + modules)</option>
+          <option value="merge">Merge new transactions into current session</option>
+        </select>
+      </div>
+      <div id="unlockErr" class="text-red" style="font-size:12.5px;" hidden></div>
+      <div class="dialog-actions">
+        <button type="button" class="btn" data-close-dialog="unlockDialog">Cancel</button>
+        <button type="submit" class="btn btn-primary">Unlock Vault</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- 4. Wipe Browser Session Confirmation Dialog -->
+  <dialog id="wipeDialog" closedby="any" aria-labelledby="wipeTitle">
+    <div class="dialog-head">
+      <h1 id="wipeTitle">Wipe Local Browser Session?</h1>
+      <button type="button" class="icon-btn" data-close-dialog="wipeDialog" aria-label="Close">✕</button>
+    </div>
+    <p class="muted" style="font-size:13.5px; margin-bottom:14px;">This permanently clears all transactions, custom modules, and import batches from this browser's IndexedDB. Make sure you exported your <code>Master.csv</code> or <code>.lmoney</code> vault first.</p>
+    <form method="dialog" class="dialog-actions">
+      <button value="cancel" class="btn" autofocus>Keep Session</button>
+      <button value="wipe" class="btn btn-danger">Wipe Everything</button>
+    </form>
+  </dialog>
+
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <script src="js/crypto.js" defer></script>
+  <script src="js/db.js" defer></script>
+  <script src="js/parser.js" defer></script>
+  <script src="js/charts.js" defer></script>
+  <script src="js/app.js" defer></script>
+</body>
+</html>

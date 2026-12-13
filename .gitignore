@@ -1,0 +1,13 @@
+# Never commit personal financial statements, ledgers, or encrypted vaults
+*.csv
+*.pdf
+*.xlsx
+*.xls
+*.lmoney
+*.png
+*.jpg
+*.jpeg
+data/
+.DS_Store
+Thumbs.db
+.env
